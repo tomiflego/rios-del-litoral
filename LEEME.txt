@@ -1,0 +1,13 @@
+RIOS DEL LITORAL
+
+Para verla: doble clic en index.html (con internet). Consulta sola al INA y al Visor Rio Paraguay al abrirse y cada 30 minutos.
+Si no hay conexion, muestra la copia guardada en datos.js.
+
+actualizar.py   renueva la copia guardada (python actualizar.py). La lluvia, las represas y la altura estimada solo cambian al correr esto
+causas.py       lo llama actualizar.py: lluvia por cuenca, represas y altura estimada (causas.js)
+causas_vista.js las pestanas nuevas
+mapa.js         trazado de rios y limites
+herramientas\   como se armaron el mapa y la historia de cada puerto (historia.json lo usa actualizar.py)
+.github\        solo sirve si se sube a GitHub Pages
+
+Para publicarla en internet hay que subir la carpeta entera a un servicio de paginas estaticas, por ejemplo GitHub Pages.
