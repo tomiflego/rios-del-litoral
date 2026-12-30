@@ -50,7 +50,7 @@ def lluvia(B):
     S = {i: {f: v for f, v in s.items() if f <= fin} for i, s in S.items()}
     F = {}
     try:
-        j = get("https://api.open-meteo.com/v1/forecast", params=dict(latitude=",".join(str(p[1]) for _, p in al), longitude=",".join(str(p[0]) for _, p in al), daily="precipitation_sum", past_days=10, forecast_days=8, timezone="America/Argentina/Buenos_Aires")).json()
+        j = get("https://api.open-meteo.com/v1/forecast", params=dict(latitude=",".join(str(p[1]) for _, p in al), longitude=",".join(str(p[0]) for _, p in al), daily="precipitation_sum", past_days=10, forecast_days=11, timezone="America/Argentina/Buenos_Aires")).json()
         for i in B["cuencas"]:
             q = [dict(zip(r["daily"]["time"], r["daily"]["precipitation_sum"])) for (n, _), r in zip(al, j) if n == i]
             for f in q[0]:
@@ -124,6 +124,18 @@ def visor(k):
     return {x[0]: float(x[1]) for x in f if len(x) > 1 and x[1] and x[0] >= str(DD(ND))}
 
 
+def ina_formosa():
+    """Pronóstico del INA para Puerto Formosa: {fecha: m}. Si falla, queda solo el cálculo propio."""
+    try:
+        j = get("https://alerta.ina.gob.ar/a5/sim/calibrados/312/corridas/last", params=dict(includeProno="true")).json()
+        if j["forecast_date"][:10] < str(DD(2)):
+            raise ValueError("corrida vieja: " + j["forecast_date"][:10])
+        return {x["timestart"][:10]: float(x["valor"]) for z in j["series"] if z["series_id"] == 3127 for x in z["pronosticos"] if x["qualifier"] == "main"}
+    except Exception as e:
+        AV.append(f"INA Formosa: {e!r}"[:120])
+        return {}
+
+
 def relleno(s, f, n=3):
     """Valor del día f; si falta, interpola o repite el último, hasta n días."""
     d = dt.date.fromisoformat(f)
@@ -145,8 +157,9 @@ def normal(m, f):
     return m[i] * (1 - abs(x)) + m[j] * abs(x)
 
 
-def alturas(B, S, X, Q):
-    """Altura a 1, 3, 5, 7 y 10 días con los coeficientes de causas_base.json."""
+def alturas(B, S, X, Q, F):
+    """Altura a 1, 3 y 5 días con los coeficientes de causas_base.json. Más lejos no se publica: el error crece mucho.
+    En Formosa se promedia con el pronóstico del INA."""
     ser = {"ita": {f: v[1] for f, v in X["ITAIPU"].items()}, "pp": {f: v[1] for f, v in X["PORTO PRIMAVERA"].items()}, "igu": Q["857"], "yin": Q["936"], "yout": Q["937"]}
     esc = {k: 1e4 for k in ser}
     ser.update({"h" + k: v for k, v in Q.items()})
@@ -166,17 +179,32 @@ def alturas(B, S, X, Q):
             raise ValueError(f"falta {n} del {f}")
         return v / esc.get(n, 1)
 
+    ll = {**S.get("pym", {}), **F.get("pym", {})}
+
+    def lluvia_pym(n, f, k):
+        """Lluvia en el Paraguay medio: caída en los últimos 10 días (ll) o prevista hasta un día antes de la fecha estimada (fu)."""
+        d = dt.date.fromisoformat(f)
+        return sum(ll.get(str(d + dt.timedelta(days=q)), 0) for q in (range(-9, 1) if n == "ll" else range(1, max(1, k - 1) + 1))) / 100
+
     o = {}
     for t, m in B["modelo"].items():
         try:
             f = max(Q[t])
             h = Q[t][f]
             r, p = [], 0
+            if h > m.get("alto", {}).get("desde", 99):  # Formosa con el río alto: ajuste con las crecidas de 2006 a 2026
+                m = m["alto"]
+            otro = ina_formosa() if t == "57" else {}
             for k, c in m["k"].items():
-                x = [var(n, f, S) for n in m["v"]]
+                if int(k) > 5:
+                    continue
+                x = [lluvia_pym(n, f, int(k)) if n in ("ll", "fu") else var(n, f, S) for n in m["v"]]
                 p = max(p, c["p"])
-                r.append([str(dt.date.fromisoformat(f) + dt.timedelta(days=int(k))), round(h + c["c"] + sum(a * b for a, b in zip(c["b"], x)), 2), p, c["e"], c["q"], c["ev"], c["evq"]])
-            o[t] = dict(f=f, h=round(h, 2), p=r)
+                d, v = str(dt.date.fromisoformat(f) + dt.timedelta(days=int(k))), h + c["c"] + sum(a * b for a, b in zip(c["b"], x))
+                if d in otro:
+                    v = (v + otro[d]) / 2
+                r.append([d, round(v, 2), p, c["e"], c["q"], c["ev"], c["evq"]])
+            o[t] = dict(f=f, h=round(h, 2), p=r, ina=bool(otro))
         except Exception as e:
             AV.append(f"altura {t}: {e!r}"[:120])
     return o
@@ -265,7 +293,7 @@ def main():
         u = max(s)
         nn = B["altura"].get(k) if ds == "h" else B["caudal"].get(k) if ds == "q" else None
         cam.append([n, rio, u, round(s[u], 2), round(normal(nn, u), 2) if nn else None, round((s[u] - s[dia(u, 7)]) * 100) if dia(u, 7) in s else None])
-    d = dict(generado=(dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M"), nasa=fin, per=[[n, str(a), str(b)] for n, a, b in PER], cuencas=cu, represas=rp, reserva=res, ilha=ilha, aportes=ap, apnorm=[round(x) for x in N], qcor=[[f, round(v)] for f, v in sorted(Q["868"].items()) if f >= des], camino=cam, altura=alturas(B, S, X, Q), prev={t: [[f, round(v, 2)] for f, v in sorted(Q[t].items()) if f >= str(DD(30))] for t in B["modelo"]})
+    d = dict(generado=(dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M"), nasa=fin, per=[[n, str(a), str(b)] for n, a, b in PER], cuencas=cu, represas=rp, reserva=res, ilha=ilha, aportes=ap, apnorm=[round(x) for x in N], qcor=[[f, round(v)] for f, v in sorted(Q["868"].items()) if f >= des], camino=cam, altura=alturas(B, S, X, Q, F), prev={t: [[f, round(v, 2)] for f, v in sorted(Q[t].items()) if f >= str(DD(30))] for t in B["modelo"]})
     p = os.path.join(AQ, "causas.js")
     with open(p + ".tmp", "w", encoding="utf8") as f:
         f.write("const CAUSAS=" + json.dumps(d, ensure_ascii=False, separators=(",", ":")) + ";")
